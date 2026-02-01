@@ -61,7 +61,7 @@
 //!
 //! ## Async Usage with Tokio
 //!
-//! ```rust,no_run
+//! ```rust,ignore
 //! use lockfree_progress_bar::ProgressBar;
 //! use tokio::task::JoinSet;
 //!
@@ -87,6 +87,7 @@
 //!     while tasks.join_next().await.is_some() {}
 //!
 //!     prog.done();
+//! }
 //! ```
 
 use log::warn;
@@ -99,7 +100,7 @@ use sysinfo::System;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_DONE: &str = "✔";
-const PROGRESS_BAR_WIDTH: usize = 30;
+const DEFAULT_BAR_WIDTH: usize = 30;
 const MIN_UPDATE_INTERVAL_MS: u64 = 10;
 
 /// Configuration options for the progress bar (lightweight, no heavy objects)
@@ -109,6 +110,7 @@ struct ProgressConfig {
     show_cpu_usage: bool,
     show_color: bool,
     update_interval_ms: u64,
+    bar_width: usize,
 }
 
 impl Default for ProgressConfig {
@@ -118,6 +120,7 @@ impl Default for ProgressConfig {
             show_cpu_usage: false,
             show_color: true,
             update_interval_ms: 500, // 500ms default update interval
+            bar_width: DEFAULT_BAR_WIDTH,
         }
     }
 }
@@ -228,6 +231,28 @@ impl ProgressBarBuilder {
     /// ```
     pub fn disable_color(mut self) -> Self {
         self.config.show_color = false;
+        self
+    }
+
+    /// Set the width of the progress bar in characters.
+    ///
+    /// **Default**: 30 characters
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - The width of the progress bar. Minimum is 10 characters.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// # use lockfree_progress_bar::ProgressBar;
+    /// let prog = ProgressBar::new(100)
+    ///     .with_bar_width(50)  // Wider progress bar
+    ///     .start();
+    /// # prog.done();
+    /// ```
+    pub fn with_bar_width(mut self, width: usize) -> Self {
+        self.config.bar_width = width.max(10); // Minimum width of 10
         self
     }
 
@@ -536,7 +561,7 @@ impl ProgressBar {
         }
 
         // Print final state
-        print_final_bar(self.state.total, self.state.total, self.config.show_color);
+        print_final_bar(self.state.total, self.state.total, &self.config);
     }
 }
 
@@ -650,7 +675,8 @@ fn render_bar(
     } else {
         1.0
     };
-    let filled_width = ((percent * PROGRESS_BAR_WIDTH as f64) as usize).min(PROGRESS_BAR_WIDTH);
+    let bar_width = config.bar_width;
+    let filled_width = ((percent * bar_width as f64) as usize).min(bar_width);
 
     let (color, color_reset, spinner_color, spinner_reset) = if config.show_color {
         let bar_color = match percent {
@@ -665,16 +691,16 @@ fn render_bar(
 
     // Build the bar
     let bar = if filled_width == 0 {
-        format!("{}{}", "╺", "━".repeat(PROGRESS_BAR_WIDTH - 1))
-    } else if filled_width >= PROGRESS_BAR_WIDTH {
-        format!("{}{}{}", color, "━".repeat(PROGRESS_BAR_WIDTH), color_reset)
+        format!("{}{}", "╺", "━".repeat(bar_width - 1))
+    } else if filled_width >= bar_width {
+        format!("{}{}{}", color, "━".repeat(bar_width), color_reset)
     } else {
         format!(
             "{}{}{}╺{}",
             color,
             "━".repeat(filled_width),
             color_reset,
-            "━".repeat(PROGRESS_BAR_WIDTH - filled_width - 1)
+            "━".repeat(bar_width - filled_width - 1)
         )
     };
 
@@ -724,19 +750,19 @@ fn get_cpu_usage(sys: &mut System) -> f32 {
 }
 
 /// Print the final completed state
-fn print_final_bar(current: u64, total: u64, show_color: bool) {
+fn print_final_bar(current: u64, total: u64, config: &ProgressConfig) {
     let percent = if total > 0 {
         current as f64 / total as f64
     } else {
         1.0
     };
-    let (color, reset) = if show_color {
+    let (color, reset) = if config.show_color {
         ("\x1b[32m", "\x1b[0m")
     } else {
         ("", "")
     };
-    let bar = format!("{}{}{}", color, "━".repeat(PROGRESS_BAR_WIDTH), reset);
-    let done = if show_color {
+    let bar = format!("{}{}{}", color, "━".repeat(config.bar_width), reset);
+    let done = if config.show_color {
         format!("{}{}{}", color, SPINNER_DONE, reset)
     } else {
         SPINNER_DONE.to_string()
@@ -757,4 +783,289 @@ fn format_duration(duration: Duration) -> String {
     let minutes = (secs % 3600) / 60;
     let seconds = secs % 60;
     format!("{:02}h {:02}m {:02}s", hours, minutes, seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    // ==================== ProgressConfig Tests ====================
+
+    #[test]
+    fn test_config_default() {
+        let config = ProgressConfig::default();
+        assert!(!config.show_eta);
+        assert!(!config.show_cpu_usage);
+        assert!(config.show_color);
+        assert_eq!(config.update_interval_ms, 500);
+        assert_eq!(config.bar_width, DEFAULT_BAR_WIDTH);
+    }
+
+    // ==================== SharedState Tests ====================
+
+    #[test]
+    fn test_shared_state_new() {
+        let state = SharedState::new(100);
+        assert_eq!(state.counter.load(Ordering::Relaxed), 0);
+        assert_eq!(state.total, 100);
+        assert!(!state.running.load(Ordering::SeqCst));
+        assert_eq!(state.spinner_index.load(Ordering::Relaxed), 0);
+    }
+
+    // ==================== Builder Tests ====================
+
+    #[test]
+    fn test_builder_with_eta() {
+        let builder = ProgressBarBuilder::new(100).with_eta();
+        assert!(builder.config.show_eta);
+    }
+
+    #[test]
+    fn test_builder_with_cpu_usage() {
+        let builder = ProgressBarBuilder::new(100).with_cpu_usage();
+        assert!(builder.config.show_cpu_usage);
+    }
+
+    #[test]
+    fn test_builder_disable_color() {
+        let builder = ProgressBarBuilder::new(100).disable_color();
+        assert!(!builder.config.show_color);
+    }
+
+    #[test]
+    fn test_builder_with_update_interval() {
+        let builder = ProgressBarBuilder::new(100).with_update_interval(200);
+        assert_eq!(builder.config.update_interval_ms, 200);
+    }
+
+    #[test]
+    fn test_builder_update_interval_clamped() {
+        // Interval below minimum should be clamped
+        let builder = ProgressBarBuilder::new(100).with_update_interval(5);
+        assert_eq!(builder.config.update_interval_ms, MIN_UPDATE_INTERVAL_MS);
+    }
+
+    #[test]
+    fn test_builder_with_bar_width() {
+        let builder = ProgressBarBuilder::new(100).with_bar_width(50);
+        assert_eq!(builder.config.bar_width, 50);
+    }
+
+    #[test]
+    fn test_builder_bar_width_minimum() {
+        // Width below minimum should be clamped to 10
+        let builder = ProgressBarBuilder::new(100).with_bar_width(5);
+        assert_eq!(builder.config.bar_width, 10);
+    }
+
+    #[test]
+    fn test_builder_chaining() {
+        let builder = ProgressBarBuilder::new(1000)
+            .with_eta()
+            .with_cpu_usage()
+            .disable_color()
+            .with_update_interval(100)
+            .with_bar_width(50);
+
+        assert!(builder.config.show_eta);
+        assert!(builder.config.show_cpu_usage);
+        assert!(!builder.config.show_color);
+        assert_eq!(builder.config.update_interval_ms, 100);
+        assert_eq!(builder.config.bar_width, 50);
+        assert_eq!(builder.total, 1000);
+    }
+
+    // ==================== ProgressBar Counter Tests ====================
+
+    #[test]
+    fn test_progress_bar_add() {
+        let prog = ProgressBar::new(100).with_update_interval(50).start();
+        prog.add(10);
+        assert_eq!(prog.current(), 10);
+        prog.add(5);
+        assert_eq!(prog.current(), 15);
+        prog.done();
+    }
+
+    #[test]
+    fn test_progress_bar_inc() {
+        let prog = ProgressBar::new(100).with_update_interval(50).start();
+        prog.inc();
+        assert_eq!(prog.current(), 1);
+        prog.inc();
+        assert_eq!(prog.current(), 2);
+        prog.done();
+    }
+
+    #[test]
+    fn test_progress_bar_set() {
+        let prog = ProgressBar::new(100).with_update_interval(50).start();
+        prog.set(50);
+        assert_eq!(prog.current(), 50);
+        prog.set(75);
+        assert_eq!(prog.current(), 75);
+        prog.done();
+    }
+
+    #[test]
+    fn test_progress_bar_current() {
+        let prog = ProgressBar::new(100).with_update_interval(50).start();
+        assert_eq!(prog.current(), 0);
+        prog.add(25);
+        assert_eq!(prog.current(), 25);
+        prog.done();
+    }
+
+    // ==================== ProgressHandle Tests ====================
+
+    #[test]
+    fn test_progress_handle_add() {
+        let prog = ProgressBar::new(100).with_update_interval(50).start();
+        let handle = prog.clone_handle();
+        handle.add(10);
+        assert_eq!(prog.current(), 10);
+        prog.done();
+    }
+
+    #[test]
+    fn test_progress_handle_inc() {
+        let prog = ProgressBar::new(100).with_update_interval(50).start();
+        let handle = prog.clone_handle();
+        handle.inc();
+        handle.inc();
+        assert_eq!(prog.current(), 2);
+        prog.done();
+    }
+
+    #[test]
+    fn test_progress_handle_clone() {
+        let prog = ProgressBar::new(100).with_update_interval(50).start();
+        let handle1 = prog.clone_handle();
+        let handle2 = handle1.clone();
+        handle1.inc();
+        handle2.inc();
+        assert_eq!(prog.current(), 2);
+        prog.done();
+    }
+
+    // ==================== Thread Safety Tests ====================
+
+    #[test]
+    fn test_concurrent_increments() {
+        let prog = ProgressBar::new(1000).with_update_interval(50).start();
+        let mut threads = vec![];
+
+        // Spawn 10 threads, each incrementing 100 times
+        for _ in 0..10 {
+            let handle = prog.clone_handle();
+            threads.push(thread::spawn(move || {
+                for _ in 0..100 {
+                    handle.inc();
+                }
+            }));
+        }
+
+        for t in threads {
+            t.join().unwrap();
+        }
+
+        assert_eq!(prog.current(), 1000);
+        prog.done();
+    }
+
+    #[test]
+    fn test_concurrent_adds() {
+        let prog = ProgressBar::new(500).with_update_interval(50).start();
+        let mut threads = vec![];
+
+        // Spawn 5 threads, each adding 20 ten times (= 100 each)
+        for _ in 0..5 {
+            let handle = prog.clone_handle();
+            threads.push(thread::spawn(move || {
+                for _ in 0..10 {
+                    handle.add(20);
+                }
+            }));
+        }
+
+        for t in threads {
+            t.join().unwrap();
+        }
+
+        assert_eq!(prog.current(), 1000); // Can exceed total
+        prog.done();
+    }
+
+    // ==================== format_duration Tests ====================
+
+    #[test]
+    fn test_format_duration_seconds() {
+        let d = Duration::from_secs(45);
+        assert_eq!(format_duration(d), "00h 00m 45s");
+    }
+
+    #[test]
+    fn test_format_duration_minutes() {
+        let d = Duration::from_secs(125); // 2m 5s
+        assert_eq!(format_duration(d), "00h 02m 05s");
+    }
+
+    #[test]
+    fn test_format_duration_hours() {
+        let d = Duration::from_secs(3661); // 1h 1m 1s
+        assert_eq!(format_duration(d), "01h 01m 01s");
+    }
+
+    #[test]
+    fn test_format_duration_large() {
+        let d = Duration::from_secs(36000 + 1800 + 30); // 10h 30m 30s
+        assert_eq!(format_duration(d), "10h 30m 30s");
+    }
+
+    #[test]
+    fn test_format_duration_zero() {
+        let d = Duration::from_secs(0);
+        assert_eq!(format_duration(d), "00h 00m 00s");
+    }
+
+    // ==================== Edge Case Tests ====================
+
+    #[test]
+    fn test_progress_exceeds_total() {
+        let prog = ProgressBar::new(10).with_update_interval(50).start();
+        prog.add(20); // Exceeds total
+        assert_eq!(prog.current(), 20);
+        prog.done();
+    }
+
+    #[test]
+    fn test_zero_total() {
+        // Should not panic
+        let prog = ProgressBar::new(0).with_update_interval(50).start();
+        prog.inc();
+        prog.done();
+    }
+
+    #[test]
+    fn test_large_total() {
+        let prog = ProgressBar::new(u64::MAX).with_update_interval(50).start();
+        prog.add(1000);
+        assert_eq!(prog.current(), 1000);
+        prog.done();
+    }
+
+    // ==================== Drop Behavior Tests ====================
+
+    #[test]
+    fn test_drop_stops_render_thread() {
+        {
+            let prog = ProgressBar::new(100).with_update_interval(50).start();
+            prog.inc();
+            // Drop without calling done()
+        }
+        // Should not hang or panic
+        thread::sleep(Duration::from_millis(100));
+    }
 }

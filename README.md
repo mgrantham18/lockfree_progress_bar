@@ -102,12 +102,13 @@ async fn main() {
 
 ## Builder Options
 
-| Method                        | Description                              | Default |
-| ----------------------------- | ---------------------------------------- | ------- |
-| `.with_eta()`               | Show estimated time remaining            | Off     |
-| `.with_cpu_usage()`         | Show system CPU usage percentage         | Off     |
-| `.disable_color()`          | Disable ANSI color output                | Off     |
-| `.with_update_interval(ms)` | Set display refresh rate in milliseconds | 500ms   |
+| Method                        | Description                              | Default                  |
+| ----------------------------- | ---------------------------------------- | ------------------------ |
+| `.with_eta()`               | Show estimated time remaining            | Off                      |
+| `.with_cpu_usage()`         | Show system CPU usage percentage         | Off                      |
+| `.disable_color()`          | Disable ANSI color output                | Off (i.e. color enabled) |
+| `.with_bar_width(n)`        | Set the progress bar width in characters | 30                       |
+| `.with_update_interval(ms)` | Set display refresh rate in milliseconds | 500ms                    |
 
 ## API Overview
 
