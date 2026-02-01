@@ -1,0 +1,17 @@
+[package]
+name = "lockfree_progress_bar"
+version = "0.1.0"
+edition = "2024"
+description = "A high-performance, lock-free progress bar for parallel Rust applications"
+license = "MIT"
+keywords = ["progress", "progress-bar", "lock-free", "parallel", "async"]
+categories = ["command-line-interface", "concurrency"]
+readme = "README.md"
+repository = "https://github.com/mgrantham18/lockfree_progress_bar"
+
+[dependencies]
+log = "0.4.29"
+sysinfo = "0.38.0"
+
+[dev-dependencies]
+rayon = "1.11.0"
